@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# 构建产物
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcarchive
+
+# XcodeGen 生成的工程（由 project.yml 生成，不入库）
+*.xcodeproj/
+
+# Python
+__pycache__/
