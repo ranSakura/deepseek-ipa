@@ -38,6 +38,9 @@ struct WebView: UIViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.allowsInlineMediaPlayback = true
 
+        // 让「思考过程」默认折叠，长对话打开时少渲染一大坨 Markdown
+        ThinkingFold.install(on: configuration)
+
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator

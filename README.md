@@ -1,6 +1,6 @@
 # DeepSeek API 版 iOS App（自签 IPA）
 
-把 DeepSeek 官方的开源网页前端 [chat-demo](https://github.com/deepseek-ai/chat-demo)（线上地址 <https://cdn.deepseek.com/chat-demo/>）包进一个 WKWebView 壳，做成可以装在自己 iPhone 上的 App：
+把 DeepSeek 官方的开源网页前端 [chat-demo](https://github.com/deepseek-ai/chat-demo)（线上地址 <https://cdn.deepseek.com/chat-demo/>）包进一个 WKWebView 壳，做成可以装在自己 iPhone / iPad 上的 App：
 
 - 用**自己的 API Key** 聊天，不占用官方 App 的每日对话次数，也不受「长对话 7 天不活跃」这类限制；
 - 有独立图标、全屏、无浏览器地址栏，支持导入从官方 App 导出的历史记录；
@@ -28,12 +28,14 @@
 ## 这个壳做了什么
 
 - 全屏 WKWebView，加载 `https://cdn.deepseek.com/chat-demo/`
+- iPhone 与 iPad 通用（`TARGETED_DEVICE_FAMILY = 1,2`）：iPad 上全屏铺满而不是缩成手机大小，横竖屏、分屏、台前调度都会跟着窗口重新排版
 - 持久化存储：API Key、聊天记录存在 App 沙盒里，重启不丢（重签覆盖安装也保留）
 - 下拉刷新、侧滑前进/后退
 - 站外链接（`deepseek.com` 之外）自动交给 Safari 打开
 - 支持页面里的 `alert / confirm / prompt`，以及导入历史记录用的文件选择器
 - 断网时显示一个可重试的兜底页，而不是白屏
 - 自带 App 图标（`tools/make_icon.py` 生成，可改颜色/图形重新生成）
+- **思考过程默认折叠**：注入脚本把每条历史消息的「已思考（用时 N 秒）」区块自动收起；折叠后那部分 Markdown 不再参与渲染，长对话打开和流式输出都更轻。点开过的消息不会再被自动折回去，刷新后恢复默认。
 
 ## 目录结构
 
@@ -42,6 +44,7 @@ project.yml                     # XcodeGen 工程描述（.xcodeproj 是生成�
 Support/Info.plist              # App 配置（名称、版本、方向等）
 Sources/DeepSeekShellApp.swift  # App 入口
 Sources/WebView.swift           # WKWebView 壳 + 地址配置
+Sources/ThinkingFold.swift      # 让「思考过程」默认折叠的注入脚本
 Sources/Assets.xcassets/        # AppIcon
 scripts/build-ipa.sh            # macOS 本机构建脚本
 tools/make_icon.py              # 生成图标
@@ -94,8 +97,10 @@ brew install xcodegen
 | 启动地址（换成自建 NextChat/LobeChat 等） | `Sources/WebView.swift` → `AppConfig.startURL` |
 | App 显示名 | `Support/Info.plist` → `CFBundleDisplayName` |
 | 包名（换包名等于全新安装，数据不继承） | `project.yml` → `PRODUCT_BUNDLE_IDENTIFIER` |
+| 支持哪些设备（是否含 iPad） | `project.yml` → `TARGETED_DEVICE_FAMILY`，并同步改 `Support/Info.plist` → `UIDeviceFamily` |
 | 哪些链接留在 App 内 | `Sources/WebView.swift` → `AppConfig.trustedDomains` |
 | 图标 | 改 `tools/make_icon.py` 里的颜色/图形后重新运行 |
+| 思考过程是否默认折叠 | `Sources/WebView.swift` 里去掉 `ThinkingFold.install(on:)` 一行即关闭；`ThinkingFold.swift` → `collapseWhileStreaming` 控制「正在思考」的那条要不要也折 |
 
 改完重新跑一次 Actions 就行。
 
@@ -106,3 +111,6 @@ brew install xcodegen
 - **提示无法验证 App**：设置 → 通用 → VPN 与设备管理 → 信任。
 - **API Key 安全吗**：只存在 App 沙盒的 localStorage 里，不会上传到任何第三方；但手机丢了就等于丢了 Key，建议在开放平台随时吊销重建。
 - **能上架 App Store 吗**：不能。WebView 套壳会被拒，而且涉及 DeepSeek 商标。自用即可。
+- **为什么思考过程被自动收起了**：壳里注入的脚本会在页面打开后，把每条历史消息的思考区块按下它自己的折叠按钮收起来（这样那部分 Markdown 会被 React 卸载，长对话打开更快）。如果某次页面改版导致按钮点不动，脚本会退一步用 CSS 把这部分藏起来，视觉上一样是收起的。你手动点开的那一条会被记住，不会再被折回去。
+- **页面改版后折叠失效了**：脚本靠「带 `title-` 前缀的类名 + 父级 `area-`」定位，前端若改结构会匹配不上——此时只会退化成「不折叠」，不会弄坏页面。如果发现新版类名前缀变了，改 `Sources/ThinkingFold.swift` 里的 `title-` / `area-` 前缀即可。
+- **iPad 上只显示手机那么大一块**：旧工程只声明了 iPhone 设备族（`TARGETED_DEVICE_FAMILY = 1`），iPad 会按兼容模式缩放运行。现在改成 `1,2` 并补齐了 iPad 图标，重新装一遍新版 IPA 就是全屏了（同 bundle id 覆盖安装，记录和 Key 都在）。

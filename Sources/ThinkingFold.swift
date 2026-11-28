@@ -7,13 +7,14 @@ import WebKit
 /// `useState(true)`，既不持久化也没有设置项，所以只能在壳里注入脚本，替用户把
 /// 它自己的折叠按钮点一次。
 ///
-/// 做法要点（都是照着源码来的）：
-/// 1. 折叠 = React 卸载整个步骤子树，所以折叠后这部分 Markdown 不再参与渲染，
-///    长对话滚动、流式输出都会明显变轻，不只是视觉上收起来。
-/// 2. 标题行是普通 `div`（类名形如 `title-3f9a1c`），内容区是它的下一个兄弟节点，
-///    所以用「有前缀的类名 + 父级 area」定位，不依赖被 hash 掉的完整类名。
-/// 3. 用户亲手点过某个区块后打上 `data-dsc-user`，此后永不自动折叠，
-///    避免「点开又被折回去」。
+/// 做法（两道保险）：
+/// 1. 首选：点一次标题行，让 React 自己卸载步骤子树 —— 折叠后这部分 Markdown
+///    不再参与渲染，长对话滚动和流式输出都会明显变轻。
+/// 2. 兜底：点完 240ms 后如果内容还在（说明页面结构变了、React 没响应），就给该
+///    区块打上 `data-dsc-hidec`，用 CSS 把它藏起来，至少视觉上是收起的。
+///    这种区块再点标题时由脚本自己把属性摘掉（并拦掉这次点击），不会出现
+///    「点开又被折回去」或「点开一片空白」。
+/// 3. 用户亲手点过的区块打 `data-dsc-user`，此后永不自动折叠。
 /// 4. 正在流式输出（标题带 shimmer 动画）的区块先不折，等这一轮结束再折。
 enum ThinkingFold {
 
@@ -37,8 +38,13 @@ enum ThinkingFold {
           window.__dscFoldInstalled = true;
 
           var COLLAPSE_WHILE_STREAMING = \(streaming);
-          var SCAN_DELAY = 120;
-          var HIDE_CSS_ID = '__dsc-fold-hide';
+          var SCAN_DELAY = 150;
+          var VERIFY_DELAY = 240;
+          var FIRST_PAINT_MS = 2500;
+          var HIDE_ATTR = 'data-dsc-hidec';
+          var USER_ATTR = 'data-dsc-user';
+          var CSS_ID = '__dsc-fold-css';
+          var FIRST_CSS_ID = '__dsc-fold-first';
 
           function hasPrefix(el, prefix) {
             if (!el || el.nodeType !== 1 || !el.classList) { return false; }
@@ -53,72 +59,96 @@ enum ThinkingFold {
             return area && hasPrefix(area, 'area-') ? area : null;
           }
 
+          // 折叠 = 步骤容器被卸载，所以「有没有第二个子元素」就是开合状态
           function isOpen(area) { return area.children.length > 1; }
 
-          function isStreaming(area) {
-            return !!area.querySelector('[class*="shimmer-"]');
-          }
+          function isStreaming(area) { return !!area.querySelector('[class*="shimmer-"]'); }
+
+          function hideByCSS(area) { area.setAttribute(HIDE_ATTR, '1'); }
 
           var handled = new WeakSet();
+
+          function fold(area, title) {
+            try { title.click(); } catch (error) {}
+            window.setTimeout(function () {
+              if (isOpen(area)) { hideByCSS(area); }
+            }, VERIFY_DELAY);
+          }
 
           function scan() {
             var titles = document.querySelectorAll('div[class*="title-"]');
             var count = 0;
             for (var i = 0; i < titles.length; i += 1) {
-              var titleEl = titles[i];
-              var area = areaOf(titleEl);
-              if (!area || !isOpen(area) || handled.has(area)) { continue; }
-              if (area.getAttribute('data-dsc-user') === '1') { continue; }
+              var title = titles[i];
+              var area = areaOf(title);
+              if (!area || handled.has(area)) { continue; }
+              if (area.getAttribute(USER_ATTR) === '1') { continue; }
+              if (!isOpen(area)) { handled.add(area); continue; }
               if (!COLLAPSE_WHILE_STREAMING && isStreaming(area)) { continue; }
               handled.add(area);
-              titleEl.click();
+              fold(area, title);
               count += 1;
             }
             if (count > 0 && window.console) {
-              console.log('[thinking-fold] collapsed ' + count);
+              console.log('[thinking-fold] fold ' + count);
             }
           }
 
           var pending = null;
           function scheduleScan() {
             if (pending) { return; }
-            pending = setTimeout(function () {
+            pending = window.setTimeout(function () {
               pending = null;
               try { scan(); } catch (error) { /* 页面结构变了就安静退出 */ }
             }, SCAN_DELAY);
           }
 
-          // 用户真实点过的区块永久豁免
-          document.addEventListener('pointerdown', function (event) {
+          // 用户真实点击：打永久豁免；CSS 兜底折叠的区块则由这里负责展开
+          document.addEventListener('click', function (event) {
             if (!event.isTrusted) { return; }
             var node = event.target;
+            var title = null;
             while (node && node.nodeType === 1) {
-              if (hasPrefix(node, 'title-')) {
-                var area = areaOf(node);
-                if (area) { area.setAttribute('data-dsc-user', '1'); }
-                return;
-              }
+              if (hasPrefix(node, 'title-')) { title = node; break; }
               node = node.parentElement;
+            }
+            if (!title) { return; }
+            var area = areaOf(title);
+            if (!area) { return; }
+            area.setAttribute(USER_ATTR, '1');
+            if (area.getAttribute(HIDE_ATTR) === '1') {
+              // 这块是 CSS 藏起来的，React 那边仍是「展开」状态；
+              // 若让 React 收到这次点击，它会卸载内容，用户点开就成了空白。
+              area.removeAttribute(HIDE_ATTR);
+              handled.add(area);
+              event.stopPropagation();
+              event.preventDefault();
             }
           }, true);
 
-          // 首帧先用 CSS 遮住步骤区，避免「先展开一大片再收起来」的跳动
-          function installHideCSS() {
-            if (document.getElementById(HIDE_CSS_ID)) { return; }
+          // 首帧先整体遮住步骤区，避免「先展开一大片再收起来」的跳动
+          function addStyle(id, css, isFirstPaint) {
+            if (document.getElementById(id)) { return; }
             var style = document.createElement('style');
-            style.id = HIDE_CSS_ID;
-            style.textContent = 'div[class*="area-"] > div[class*="title-"] + div { display: none !important; }';
+            style.id = id;
+            style.textContent = css;
             (document.head || document.documentElement).appendChild(style);
+            if (isFirstPaint) {
+              window.setTimeout(function () {
+                if (style.parentNode) { style.parentNode.removeChild(style); }
+              }, FIRST_PAINT_MS);
+            }
           }
 
-          function removeHideCSS() {
-            var style = document.getElementById(HIDE_CSS_ID);
-            if (style && style.parentNode) { style.parentNode.removeChild(style); }
-          }
-
-          try { installHideCSS(); } catch (error) {}
-          // 无论折叠成功与否都要撤掉，避免脚本失效时内容永远看不见
-          setTimeout(removeHideCSS, 2000);
+          try {
+            addStyle(FIRST_CSS_ID,
+                     'div[class*="area-"] > div[class*="title-"] + div{display:none !important}',
+                     true);
+            addStyle(CSS_ID,
+                     'div[class*="area-"][' + HIDE_ATTR + '="1"] > div[class*="title-"] + div{display:none !important}' +
+                     'div[class*="area-"][' + HIDE_ATTR + '="1"] > div[class*="title-"] svg:last-of-type{transform:rotate(-90deg)}',
+                     false);
+          } catch (error) {}
 
           var observer = new MutationObserver(scheduleScan);
           var start = function () {
@@ -128,7 +158,8 @@ enum ThinkingFold {
           else { document.addEventListener('DOMContentLoaded', start, { once: true }); }
 
           scan();
-          setTimeout(scan, 300);
+          window.setTimeout(scan, 400);
+          window.setTimeout(scan, 1200);
         })();
         """
     }
